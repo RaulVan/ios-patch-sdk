@@ -1,0 +1,10 @@
+.DS_Store
+*.ipa
+*_patched.ipa
+Payload/
+*.xcarchive/
+*.dSYM/
+tmp/
+build/
+.idea/
+.vscode/

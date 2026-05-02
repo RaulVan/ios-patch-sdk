@@ -137,23 +137,42 @@ info "Info.plist DTSDKName:        $OLD_SDK"
 info "最低 OS 版本:                保持原值"
 
 # ── vtool 修改函数（支持 FAT binary）─────────────────────────────────────────
-macho_minos() {
-    vtool -show-build "$1" 2>/dev/null | awk '/minos / {print $2; exit}'
+macho_platform_version() {
+    vtool -show-build "$1" 2>/dev/null | awk '/minos / {print $2; exit} /version / {print $2; exit}'
+}
+
+macho_uses_version_min() {
+    vtool -show-build "$1" 2>/dev/null | grep -q "LC_VERSION_MIN_IPHONEOS"
+}
+
+patch_macho_slice() {
+    local src="$1"
+    local dst="$2"
+    local src_minos
+
+    src_minos="$(macho_platform_version "$src")"
+    [[ "$src_minos" =~ ^[0-9]+(\.[0-9]+)?$ ]] || src_minos="$OLD_MINOS"
+
+    if macho_uses_version_min "$src"; then
+        vtool -set-version-min ios "$src_minos" "$TARGET_SDK" \
+              -replace -output "$dst" "$src" 2>/dev/null \
+        || vtool -set-build-version ios "$src_minos" "$TARGET_SDK" \
+                 -replace -output "$dst" "$src" 2>/dev/null
+    else
+        vtool -set-build-version ios "$src_minos" "$TARGET_SDK" \
+              -replace -output "$dst" "$src" 2>/dev/null \
+        || vtool -set-version-min ios "$src_minos" "$TARGET_SDK" \
+                 -replace -output "$dst" "$src" 2>/dev/null
+    fi
 }
 
 patch_macho() {
     local src="$1"
     local tmp="${src}.patched_$$"
-    local src_minos
 
     if lipo -info "$src" 2>/dev/null | grep -q "Non-fat"; then
         # 单架构
-        src_minos="$(macho_minos "$src")"
-        [[ "$src_minos" =~ ^[0-9]+(\.[0-9]+)?$ ]] || src_minos="$OLD_MINOS"
-        vtool -set-build-version ios "$src_minos" "$TARGET_SDK" \
-              -replace -output "$tmp" "$src" 2>/dev/null \
-        || vtool -set-version-min ios "$src_minos" "$TARGET_SDK" \
-                 -replace -output "$tmp" "$src" 2>/dev/null \
+        patch_macho_slice "$src" "$tmp" \
         || { warn "  vtool 无法处理: $(basename "$src")，跳过"; return 0; }
     else
         # FAT binary：逐架构修改后重新合并
@@ -165,12 +184,7 @@ patch_macho() {
             local slice_src="$WORK_DIR/slice_${arch}_$(basename "$src")_src"
             local slice_dst="$WORK_DIR/slice_${arch}_$(basename "$src")_dst"
             lipo "$src" -thin "$arch" -output "$slice_src"
-            src_minos="$(macho_minos "$slice_src")"
-            [[ "$src_minos" =~ ^[0-9]+(\.[0-9]+)?$ ]] || src_minos="$OLD_MINOS"
-            vtool -set-build-version ios "$src_minos" "$TARGET_SDK" \
-                  -replace -output "$slice_dst" "$slice_src" 2>/dev/null \
-            || vtool -set-version-min ios "$src_minos" "$TARGET_SDK" \
-                     -replace -output "$slice_dst" "$slice_src" 2>/dev/null \
+            patch_macho_slice "$slice_src" "$slice_dst" \
             || { warn "  架构 $arch 修改失败，使用原始 slice"; cp "$slice_src" "$slice_dst"; }
             slices+=("$slice_dst")
         done
